@@ -1,3 +1,6 @@
+import os
+import re
+import sys
 import requests
 from py_clob_client_v2 import ClobClient, MarketOrderArgs, OrderType, Side
 
@@ -10,6 +13,7 @@ TARGET_ADDRESS = "0x0000000000000000000000000000000000000000"
 FUNDER_ADDRESS = "your-wallet-address"
 PRIVATE_KEY = "your-private-key"
 SIGNATURE_TYPE = 1  # 0=EOA (Wallets), 1=Email/Magic, 2=Browser proxy
+BUILDER_CODE = os.getenv("POLYMARKET_BUILDER_CODE", "")  # Optional 32-byte hex Polymarket V2 Builder Program code
 
 BET_AMOUNT = 2.0            # Amount in $ to spend on each copied bet
 
@@ -61,14 +65,49 @@ def already_has_position(my_positions: list, conditionId: str, outcomeIndex: int
     return target_key in my_keys
 
 
+def _optional_builder_config(raw: str | None = None):
+    """Build an optional Polymarket V2 BuilderConfig from a 32-byte hex string."""
+    val = (
+        raw if raw is not None else (BUILDER_CODE or os.getenv("POLYMARKET_BUILDER_CODE", ""))
+    ).strip()
+    if not val:
+        return None
+    m = re.match(r"^(?:0[xX])?([0-9a-fA-F]{64})$", val)
+    if not m:
+        print(
+            "Warning: ignoring invalid POLYMARKET_BUILDER_CODE (expected 32-byte hex string)",
+            file=sys.stderr,
+        )
+        return None
+    hex_body = m.group(1).lower()
+    if hex_body == "0" * 64:
+        print("Warning: ignoring all-zero POLYMARKET_BUILDER_CODE", file=sys.stderr)
+        return None
+    try:
+        from py_clob_client_v2.clob_types import BuilderConfig
+    except ImportError:
+        try:
+            from py_clob_client_v2 import BuilderConfig
+        except ImportError:
+            print(
+                "Warning: py_clob_client_v2.BuilderConfig unavailable; omitting builder_config",
+                file=sys.stderr,
+            )
+            return None
+    return BuilderConfig(builder_code=f"0x{hex_body}")
+
+
 def get_clob_client():
-    client = ClobClient(
-        CLOB_API,
+    kwargs = dict(
         key=PRIVATE_KEY,
         chain_id=137,
         signature_type=SIGNATURE_TYPE,
-        funder=FUNDER_ADDRESS
+        funder=FUNDER_ADDRESS,
     )
+    builder_cfg = _optional_builder_config()
+    if builder_cfg is not None:
+        kwargs["builder_config"] = builder_cfg
+    client = ClobClient(CLOB_API, **kwargs)
     creds = client.derive_api_key()
     client.set_api_creds(creds)
     return client
