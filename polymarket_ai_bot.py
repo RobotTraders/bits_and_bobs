@@ -1,4 +1,6 @@
 import os
+import re
+import sys
 import json
 import requests
 from datetime import datetime
@@ -11,6 +13,7 @@ load_dotenv()
 
 PRIVATE_KEY = os.getenv("POLYMARKET_PRIVATE_KEY")
 FUNDER_ADDRESS = os.getenv("POLYMARKET_FUNDER_ADDRESS")
+BUILDER_CODE = os.getenv("POLYMARKET_BUILDER_CODE", "")
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY")
 
 # 0 = EOA wallet (MetaMask, hardware wallet)
@@ -124,6 +127,38 @@ def ask_claude(question):
 def ts():
     return datetime.now().strftime("%H:%M:%S")
 
+
+def _optional_builder_config(raw: str | None = None):
+    """Build an optional Polymarket V2 BuilderConfig from a 32-byte hex string."""
+    val = (
+        raw if raw is not None else (BUILDER_CODE or os.getenv("POLYMARKET_BUILDER_CODE", ""))
+    ).strip()
+    if not val:
+        return None
+    m = re.match(r"^(?:0[xX])?([0-9a-fA-F]{64})$", val)
+    if not m:
+        print(
+            "Warning: ignoring invalid POLYMARKET_BUILDER_CODE (expected 32-byte hex string)",
+            file=sys.stderr,
+        )
+        return None
+    hex_body = m.group(1).lower()
+    if hex_body == "0" * 64:
+        print("Warning: ignoring all-zero POLYMARKET_BUILDER_CODE", file=sys.stderr)
+        return None
+    try:
+        from py_clob_client_v2.clob_types import BuilderConfig
+    except ImportError:
+        try:
+            from py_clob_client_v2 import BuilderConfig
+        except ImportError:
+            print(
+                "Warning: py_clob_client_v2.BuilderConfig unavailable; omitting builder_config",
+                file=sys.stderr,
+            )
+            return None
+    return BuilderConfig(builder_code=f"0x{hex_body}")
+
 # ── Main ──────────────────────────────────────────────────────────────────────
 
 CONFIDENCE_RANK = {"Low": 1, "Medium": 2, "High": 3}
@@ -161,8 +196,16 @@ def main():
     if DRY_RUN:
         print(f"\n{ts()} DRY RUN — would bet ${BET_AMOUNT:.2f} on {decision}")
     else:
-        client = ClobClient("https://clob.polymarket.com", key=PRIVATE_KEY, chain_id=137,
-                            signature_type=SIGNATURE_TYPE, funder=FUNDER_ADDRESS)
+        kwargs = dict(
+            key=PRIVATE_KEY,
+            chain_id=137,
+            signature_type=SIGNATURE_TYPE,
+            funder=FUNDER_ADDRESS,
+        )
+        builder_cfg = _optional_builder_config()
+        if builder_cfg is not None:
+            kwargs["builder_config"] = builder_cfg
+        client = ClobClient("https://clob.polymarket.com", **kwargs)
         client.set_api_creds(client.derive_api_key())
         print(f"\n{ts()} Placing bet... ${BET_AMOUNT:.2f} on {decision}")
         try:

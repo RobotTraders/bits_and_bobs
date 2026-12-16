@@ -1,4 +1,6 @@
 import os
+import re
+import sys
 import json
 import requests
 from datetime import datetime
@@ -21,6 +23,7 @@ load_dotenv()
 
 PRIVATE_KEY = os.getenv("POLYMARKET_PRIVATE_KEY")
 FUNDER_ADDRESS = os.getenv("POLYMARKET_FUNDER_ADDRESS")
+BUILDER_CODE = os.getenv("POLYMARKET_BUILDER_CODE", "")
 
 # 0 = EOA wallet (MetaMask, hardware wallet)
 # 1 = Email wallet (If account created with email)
@@ -37,13 +40,49 @@ GAMMA_API = "https://gamma-api.polymarket.com"
 DATA_API = "https://data-api.polymarket.com"
 CLOB_API = "https://clob.polymarket.com"
 
-client = ClobClient(
-    CLOB_API,
+def _optional_builder_config(raw: str | None = None):
+    """Build an optional Polymarket V2 BuilderConfig from a 32-byte hex string."""
+    val = (
+        raw if raw is not None else (BUILDER_CODE or os.getenv("POLYMARKET_BUILDER_CODE", ""))
+    ).strip()
+    if not val:
+        return None
+    m = re.match(r"^(?:0[xX])?([0-9a-fA-F]{64})$", val)
+    if not m:
+        print(
+            "Warning: ignoring invalid POLYMARKET_BUILDER_CODE (expected 32-byte hex string)",
+            file=sys.stderr,
+        )
+        return None
+    hex_body = m.group(1).lower()
+    if hex_body == "0" * 64:
+        print("Warning: ignoring all-zero POLYMARKET_BUILDER_CODE", file=sys.stderr)
+        return None
+    try:
+        from py_clob_client_v2.clob_types import BuilderConfig
+    except ImportError:
+        try:
+            from py_clob_client_v2 import BuilderConfig
+        except ImportError:
+            print(
+                "Warning: py_clob_client_v2.BuilderConfig unavailable; omitting builder_config",
+                file=sys.stderr,
+            )
+            return None
+    return BuilderConfig(builder_code=f"0x{hex_body}")
+
+
+_clob_kwargs = dict(
     key=PRIVATE_KEY,
     chain_id=137,  # Polygon
     signature_type=SIGNATURE_TYPE,
     funder=FUNDER_ADDRESS,
 )
+_builder_cfg = _optional_builder_config()
+if _builder_cfg is not None:
+    _clob_kwargs["builder_config"] = _builder_cfg
+
+client = ClobClient(CLOB_API, **_clob_kwargs)
 creds = client.derive_api_key()
 client.set_api_creds(creds)
 
